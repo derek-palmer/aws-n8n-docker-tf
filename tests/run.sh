@@ -1,7 +1,10 @@
 #!/usr/bin/env bash
 # Tests for the repo scripts. Uses a fake `aws`, so nothing touches a real account.
-# Usage: bash tests/run.sh   (needs bash, jq, awk)
+# Usage: bash tests/run.sh   (needs bash, jq, awk and timeout from coreutils)
 set -uo pipefail
+for tool in jq awk timeout; do
+  command -v "${tool}" >/dev/null || { echo "tests need ${tool}, which is not installed." >&2; exit 2; }
+done
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 WORK="$(mktemp -d)"
@@ -18,22 +21,24 @@ called()     { grep -q -- "$1" "${FAKE_AWS_DIR}/calls"; }
 not_called() { ! called "$1"; }
 said()       { grep -q -- "$1" "${WORK}/out"; }
 not_said()   { ! said "$1"; }
-failed()     { [[ "${STATUS}" -ne 0 && "${STATUS}" -ne 124 ]]; }
+failed()     { [[ "${STATUS}" -eq 1 ]]; } # error() exits 1; a crash or timeout does not
 
 # teardown <scenario>: runs teardown.sh for env=test. See tests/fakes/aws.
 teardown() {
-  export FAKE_AWS_SCENARIO="$1" FAKE_AWS_DIR="${WORK}/$1"
+  export FAKE_AWS_SCENARIO="$1" FAKE_AWS_DIR="${WORK}/$1" FAKE_AWS_ENV=test
   mkdir -p "${FAKE_AWS_DIR}"; : > "${FAKE_AWS_DIR}/calls"
   printf 'test\ny\n' | timeout 10 bash "${ROOT}/scripts/teardown.sh" --env test > "${WORK}/out" 2>&1
   STATUS=$?
+  check "$1: makes no unexpected AWS call" not_called UNEXPECTED
+  check "$1: deletes the SSM parameters" called "ssm delete-parameters .*--names /n8n/test/N8N_HOST /n8n/test/N8N_PORT"
 }
 
 teardown last-env
 check "last env: succeeds"                      test "${STATUS}" -eq 0
 check "last env: deletes the state"             called "s3api delete-objects"
-check "last env: deletes the image repository"  called "ecr delete-repository"
-check "last env: deletes the lock table"        called "dynamodb delete-table"
-check "last env: deletes the bucket last"       test "$(tail -n1 "${FAKE_AWS_DIR}/calls" | cut -d' ' -f1-2)" = "s3 rb"
+check "last env: deletes the image repository"  called "ecr delete-repository --repository-name n8n --force"
+check "last env: deletes the lock table"        called "dynamodb delete-table --table-name n8n-tf-locks"
+check "last env: deletes the bucket last"       test "$(tail -n1 "${FAKE_AWS_DIR}/calls" )" = "s3 rb s3://n8n-tf-state-123456789012"
 
 teardown other-env
 check "other env remains: succeeds"             test "${STATUS}" -eq 0
@@ -54,6 +59,7 @@ check "missing bucket: keeps the lock table"    not_called "dynamodb delete-tabl
 
 teardown list-fails
 check "listing fails: fails"                    failed
+check "listing fails: shows the reason"         said "Could not list the state"
 check "listing fails: claims no deletion"       not_said "Deleted state"
 check "listing fails: keeps the repository"     not_called "ecr delete-repository"
 
@@ -72,9 +78,11 @@ image_tag() {
 check "image tag: prod" test "$(image_tag prod)" = "prod-0123456"
 check "image tag: test" test "$(image_tag test)" = "test-0123456"
 
+check "image tag: no tag shared by all envs" test "$(grep -c "ECR_REPO_URL:latest" "${ROOT}/buildspec.yml")" -eq 0
+
 # --- bootstrap: a re-run keeps the pinned n8n version -------------------------
 bootstrap() { # bootstrap <terraform.tfvars contents>
-  export FAKE_AWS_SCENARIO=bootstrap FAKE_AWS_DIR="${WORK}/bootstrap"
+  export FAKE_AWS_SCENARIO=bootstrap FAKE_AWS_DIR="${WORK}/bootstrap" FAKE_AWS_ENV=prod
   rm -rf "${FAKE_AWS_DIR}"; mkdir -p "${FAKE_AWS_DIR}/infra/terraform/envs/prod"
   cp -R "${ROOT}/scripts" "${FAKE_AWS_DIR}/"
   TFVARS="${FAKE_AWS_DIR}/infra/terraform/envs/prod/terraform.tfvars"
@@ -83,6 +91,7 @@ bootstrap() { # bootstrap <terraform.tfvars contents>
   (cd "${FAKE_AWS_DIR}" && printf 'n8n.example.com\n\n\n\n\n\n\n\n\nme/repo\n\narn:fake\n' \
     | timeout 10 bash scripts/bootstrap.sh --env prod) > "${WORK}/out" 2>&1
   STATUS=$?
+  check "bootstrap: makes no unexpected AWS call" not_called UNEXPECTED
 }
 
 bootstrap 'n8n_upstream_ref = "n8nio/n8n:1.2.3"

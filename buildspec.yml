@@ -57,13 +57,11 @@ phases:
       
       - echo "Tagging image..."
       - docker tag "$N8N_UPSTREAM_REF" "$ECR_REPO_URL:$IMAGE_TAG"
-      - docker tag "$N8N_UPSTREAM_REF" "$ECR_REPO_URL:latest"
 
   post_build:
     commands:
       - echo "Pushing image to ECR..."
       - docker push "$ECR_REPO_URL:$IMAGE_TAG"
-      - docker push "$ECR_REPO_URL:latest"
 
       # Pin the deployed image to this build's ECR tag. Kept separate from
       # .env.<env>, which deploy.sh regenerates from SSM on the instance.

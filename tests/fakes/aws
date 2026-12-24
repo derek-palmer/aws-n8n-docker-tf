@@ -1,25 +1,41 @@
 #!/usr/bin/env bash
 # Fake AWS CLI for tests/run.sh. Logs each call to $FAKE_AWS_DIR/calls and answers
 # with the output the real CLI gives after --query, for the $FAKE_AWS_SCENARIO.
-echo "$*" >> "${FAKE_AWS_DIR}/calls"
+# A call or resource name it doesn't know fails, and is logged as UNEXPECTED.
+set -uo pipefail
+echo "$*" >> "${FAKE_AWS_DIR:?}/calls"
 fail() { echo "An error occurred ($1) when calling the $2 operation: $3" >&2; exit 254; }
+unexpected() { echo "UNEXPECTED $1" >> "${FAKE_AWS_DIR}/calls"; fail Unexpected fake "$1"; }
+
+BUCKET=n8n-tf-state-123456789012
+case "$*" in # the names bootstrap.sh creates
+  "s3api "*"--bucket ${BUCKET} "* | "s3api "*"--bucket ${BUCKET}" | "s3 rb s3://${BUCKET}") ;;
+  "ecr "*"--repository-name n8n "* | "ecr "*"--repository-names n8n "*) ;;
+  "dynamodb "*"--table-name n8n-tf-locks "*) ;;
+  "ssm "*"/n8n/${FAKE_AWS_ENV:?}"*) ;;
+  "sts "* | "configure "*) ;;
+  *) unexpected "$*" ;;
+esac
 
 case "$1 $2" in
   "sts get-caller-identity") echo 123456789012 ;;
   "configure get") echo us-east-1 ;;
+  "ssm get-parameters-by-path") printf '/n8n/%s/N8N_HOST\t/n8n/%s/N8N_PORT\n' "${FAKE_AWS_ENV}" "${FAKE_AWS_ENV}" ;;
+  "ssm get-parameter" | "ssm delete-parameters") ;;
   "s3api head-bucket")
     case "${FAKE_AWS_SCENARIO}" in
       bucket-forbidden) fail 403 HeadBucket Forbidden ;;
       bucket-missing)   fail 404 HeadBucket "Not Found" ;;
     esac ;;
   "s3api list-object-versions")
-    if [[ "$*" == *--prefix* ]]; then
+    if [[ "$*" == *"--prefix envs/${FAKE_AWS_ENV}/ "* ]]; then
       [[ "${FAKE_AWS_SCENARIO}" != list-fails ]] || fail SlowDown ListObjectVersions "Please reduce your request rate."
       if [[ -f "${FAKE_AWS_DIR}/deleted" ]]; then
         printf '{\n    "Objects": [],\n    "Quiet": true\n}\n'
       else
         printf '{\n    "Objects": [\n        {\n            "Key": "envs/test/terraform.tfstate",\n            "VersionId": "v1"\n        }\n    ],\n    "Quiet": true\n}\n'
       fi
+    elif [[ "$*" == *--prefix* ]]; then unexpected "$*"
     elif [[ "${FAKE_AWS_SCENARIO}" == other-env ]]; then echo envs/prod/terraform.tfstate
     else echo None
     fi ;;
@@ -33,4 +49,6 @@ case "$1 $2" in
     fi ;;
   "dynamodb describe-table") echo ACTIVE ;;
   "ecr describe-repositories") echo repositoryName ;;
+  "s3 rb" | "ecr delete-repository" | "dynamodb delete-table") ;;
+  *) unexpected "$*" ;;
 esac
