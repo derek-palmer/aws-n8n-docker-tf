@@ -91,30 +91,46 @@ fi
 # =============================================================================
 info "Step 2/3 — Deleting Terraform state for '${ENV}' from ${STATE_BUCKET}..."
 
-remaining=None
-if aws s3api head-bucket --bucket "${STATE_BUCKET}" &>/dev/null; then
+# "None" means the bucket was read and is empty. Only that allows Step 3 to delete.
+remaining=unknown
+if head_error=$(aws s3api head-bucket --bucket "${STATE_BUCKET}" 2>&1 >/dev/null); then
   # Bulk delete-objects; the CLI query emits the payload directly. 500 per
   # list call keeps versions + delete markers under the 1000-key limit.
-  while batch=$(aws s3api list-object-versions --bucket "${STATE_BUCKET}" --prefix "envs/${ENV}/" --max-items 500 \
+  while true; do
+    batch=$(aws s3api list-object-versions --bucket "${STATE_BUCKET}" --prefix "envs/${ENV}/" --max-items 500 \
       --query '{Objects: [Versions[], DeleteMarkers[]][].{Key:Key,VersionId:VersionId}, Quiet: `true`}' --output json) \
-      && [[ "${batch}" != *'"Objects": []'* ]]; do
-    aws s3api delete-objects --bucket "${STATE_BUCKET}" --delete "${batch}" >/dev/null
+      || error "Could not list the state for '${ENV}' in ${STATE_BUCKET}."
+    count=$(jq -er '.Objects | length' <<<"${batch}") \
+      || error "Could not read the list of state objects in ${STATE_BUCKET}."
+    [[ "${count}" -gt 0 ]] || break
+
+    # delete-objects exits 0 even when single objects fail; those are in Errors.
+    failures=$(aws s3api delete-objects --bucket "${STATE_BUCKET}" --delete "${batch}" \
+      --query 'Errors || `[]`' --output json) \
+      || error "Could not delete the state for '${ENV}' from ${STATE_BUCKET}."
+    [[ "${failures}" == "[]" ]] || error "Could not delete some state objects: ${failures}"
   done
   success "Deleted state for '${ENV}'."
 
   remaining=$(aws s3api list-object-versions --bucket "${STATE_BUCKET}" --max-keys 1 --no-paginate \
-    --query 'Versions[0].Key || DeleteMarkers[0].Key' --output text)
-else
+    --query 'Versions[0].Key || DeleteMarkers[0].Key' --output text) \
+    || error "Could not check ${STATE_BUCKET} for other environments' state."
+elif [[ "${head_error}" == *"(404)"* ]]; then
   warn "S3 bucket '${STATE_BUCKET}' not found — skipping."
+else
+  error "Could not read S3 bucket '${STATE_BUCKET}': ${head_error}"
 fi
 
 # =============================================================================
 # Step 3: Shared resources (ECR, state bucket, lock table)
-# Only removed when no other environment's state remains.
+# Only removed when the bucket was read and no other environment's state remains.
+# The bucket goes last, so a teardown that fails here can be run again.
 # =============================================================================
 info "Step 3/3 — Shared resources..."
 
-if [[ "${remaining}" != None ]]; then
+if [[ "${remaining}" == unknown ]]; then
+  warn "Can't tell whether another environment uses them — skipping ECR and lock table."
+elif [[ "${remaining}" != None ]]; then
   warn "Bucket still holds other state (e.g. ${remaining}) — skipping ECR, state bucket, and lock table."
 else
   if aws ecr describe-repositories --repository-names "${ECR_REPO_NAME}" --region "${AWS_REGION}" &>/dev/null; then
@@ -124,17 +140,15 @@ else
     warn "ECR repository '${ECR_REPO_NAME}' not found — skipping."
   fi
 
-  if aws s3api head-bucket --bucket "${STATE_BUCKET}" &>/dev/null; then
-    aws s3 rb "s3://${STATE_BUCKET}" >/dev/null
-    success "Deleted S3 state bucket: ${STATE_BUCKET}"
-  fi
-
   if aws dynamodb describe-table --table-name "${LOCK_TABLE}" --region "${AWS_REGION}" &>/dev/null; then
     aws dynamodb delete-table --table-name "${LOCK_TABLE}" --region "${AWS_REGION}" >/dev/null
     success "Deleted DynamoDB lock table: ${LOCK_TABLE}"
   else
     warn "DynamoDB table '${LOCK_TABLE}' not found — skipping."
   fi
+
+  aws s3 rb "s3://${STATE_BUCKET}" >/dev/null
+  success "Deleted S3 state bucket: ${STATE_BUCKET}"
 fi
 
 # =============================================================================

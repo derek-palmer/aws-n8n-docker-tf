@@ -1,5 +1,5 @@
 SHELL := /bin/bash
-.PHONY: up-local up-local-version down-local setup-local tf-init tf-plan tf-apply tf-destroy tf-fmt tf-validate bootstrap setup-ssm teardown help
+.PHONY: up-local up-local-version down-local setup-local tf-init tf-plan tf-apply tf-destroy tf-fmt tf-validate bootstrap setup-ssm teardown test help
 
 # Default environment if not specified via `make <command> env=<env>`
 env ?= local
@@ -52,6 +52,9 @@ help:
 	@echo "  make tf-apply env=<env>    Apply terraform changes (ARGS=-auto-approve to skip prompt)"
 	@echo "  make tf-destroy env=<env>  Destroy only Terraform-managed infra"
 	@echo ""
+	@echo "Tests:"
+	@echo "  make test                  Test the scripts against a fake AWS CLI"
+	@echo ""
 	@echo "⚠️  Danger Zone:"
 	@echo "  make teardown env=<env>    Destroy env infra, SSM, and state; shared ECR/state only when last env (irreversible)"
 
@@ -96,6 +99,12 @@ teardown:
 	@echo ""
 	$(MAKE) tf-destroy env=$(env)
 	$(SCRIPT_CMD) scripts/teardown.sh --env $(env)
+
+# --- Tests ---
+# Runs the scripts against a fake AWS CLI. No credentials needed.
+
+test:
+	bash tests/run.sh
 
 # --- Terraform ---
 

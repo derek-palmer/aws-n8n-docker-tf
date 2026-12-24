@@ -1,0 +1,36 @@
+#!/usr/bin/env bash
+# Fake AWS CLI for tests/run.sh. Logs each call to $FAKE_AWS_DIR/calls and answers
+# with the output the real CLI gives after --query, for the $FAKE_AWS_SCENARIO.
+echo "$*" >> "${FAKE_AWS_DIR}/calls"
+fail() { echo "An error occurred ($1) when calling the $2 operation: $3" >&2; exit 254; }
+
+case "$1 $2" in
+  "sts get-caller-identity") echo 123456789012 ;;
+  "configure get") echo us-east-1 ;;
+  "s3api head-bucket")
+    case "${FAKE_AWS_SCENARIO}" in
+      bucket-forbidden) fail 403 HeadBucket Forbidden ;;
+      bucket-missing)   fail 404 HeadBucket "Not Found" ;;
+    esac ;;
+  "s3api list-object-versions")
+    if [[ "$*" == *--prefix* ]]; then
+      [[ "${FAKE_AWS_SCENARIO}" != list-fails ]] || fail SlowDown ListObjectVersions "Please reduce your request rate."
+      if [[ -f "${FAKE_AWS_DIR}/deleted" ]]; then
+        printf '{\n    "Objects": [],\n    "Quiet": true\n}\n'
+      else
+        printf '{\n    "Objects": [\n        {\n            "Key": "envs/test/terraform.tfstate",\n            "VersionId": "v1"\n        }\n    ],\n    "Quiet": true\n}\n'
+      fi
+    elif [[ "${FAKE_AWS_SCENARIO}" == other-env ]]; then echo envs/prod/terraform.tfstate
+    else echo None
+    fi ;;
+  "s3api delete-objects")
+    if [[ "${FAKE_AWS_SCENARIO}" == delete-errors ]]; then
+      sleep 0.05
+      echo '[{"Key": "envs/test/terraform.tfstate", "VersionId": "v1", "Code": "AccessDenied", "Message": "Access Denied"}]'
+    else
+      touch "${FAKE_AWS_DIR}/deleted"
+      echo '[]'
+    fi ;;
+  "dynamodb describe-table") echo ACTIVE ;;
+  "ecr describe-repositories") echo repositoryName ;;
+esac

@@ -45,7 +45,9 @@ phases:
           exit 1
         fi
 
-      - IMAGE_TAG=$(echo $CODEBUILD_RESOLVED_SOURCE_VERSION | cut -c1-7)
+      # All envs push to one ECR repo, so the tag names the env. Otherwise two envs
+      # that build the same commit with different n8n versions overwrite each other.
+      - IMAGE_TAG="${ENV}-$(echo $CODEBUILD_RESOLVED_SOURCE_VERSION | cut -c1-7)"
       - echo "Image tag = $IMAGE_TAG"
 
   build:

@@ -138,6 +138,9 @@ make bootstrap env=prod
 5. **Write** `infra/terraform/envs/<env>/backend.hcl` (gitignored) with the S3 backend settings; `make tf-init` passes it as `-backend-config`.
 6. **Write** a complete `terraform.tfvars` for the environment.
 
+> [!IMPORTANT]
+> Bootstrap doesn't choose an n8n version, so a new environment runs `n8nio/n8n:latest`. To pin one, add `n8n_upstream_ref = "n8nio/n8n:<version>"` to `infra/terraform/envs/<env>/terraform.tfvars` before `make tf-apply`. Running bootstrap again keeps it.
+
 > [!NOTE]
 > Already deployed before `backend.hcl` existed? Create it once with the values your state already uses, then `make tf-init` as usual:
 > ```hcl
@@ -292,7 +295,7 @@ aws ssm start-session --target <instance-id>
 The template includes modules and scripts for:
 
 - **CodeBuild**: Build and push Docker images to ECR (you add the buildspec).  
-- **CodeDeploy**: Deployment group for EC2 instance (tagged `role=n8n`), running `scripts/deploy.sh` to restart Docker Compose. The instance runs the exact image CodeBuild pushed (`<ecr-repo>:<commit-sha7>`, passed via `build.env`), so `n8n_upstream_ref` in tfvars controls the production n8n version.  
+- **CodeDeploy**: Deployment group for EC2 instance (tagged `role=n8n`), running `scripts/deploy.sh` to restart Docker Compose. The instance runs the exact image CodeBuild pushed (`<ecr-repo>:<env>-<commit-sha7>`, passed via `build.env`), so `n8n_upstream_ref` in tfvars controls the production n8n version (`n8nio/n8n:latest` until you set it).  
 - **CodePipeline**: Source → Build → Deploy stages wired together (you configure repo, branches, and ECR).  
 
 You provide:

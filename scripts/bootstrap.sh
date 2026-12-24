@@ -158,15 +158,14 @@ source "$(dirname "$0")/setup_ssm_params.sh" --env "${ENV}"
 TFVARS="infra/terraform/envs/${ENV}/terraform.tfvars"
 info "Updating ${TFVARS} with computed values..."
 
-EXISTING_INSTANCE_AMI_ID=""
-if [[ -f "${TFVARS}" ]]; then
-  EXISTING_INSTANCE_AMI_ID=$(awk -F'"' '/^[[:space:]]*instance_ami_id[[:space:]]*=[[:space:]]*"/{print $2; exit}' "${TFVARS}" || true)
-fi
-
-INSTANCE_AMI_LINE=""
-if [[ -n "${EXISTING_INSTANCE_AMI_ID}" ]]; then
-  INSTANCE_AMI_LINE="instance_ami_id = \"${EXISTING_INSTANCE_AMI_ID}\""
-fi
+# Prints `<name> = "<value>"` if the current tfvars sets it, so a re-run keeps it.
+existing_tfvar() {
+  [[ -f "${TFVARS}" ]] || return 0
+  awk -F'"' -v name="$1" '$1 ~ "^[[:space:]]*" name "[[:space:]]*=[[:space:]]*$" && $2 != "" {
+    printf "%s = \"%s\"\n", name, $2; exit }' "${TFVARS}"
+}
+INSTANCE_AMI_LINE=$(existing_tfvar instance_ami_id)
+N8N_UPSTREAM_REF_LINE=$(existing_tfvar n8n_upstream_ref)
 
 # Prompt for GitHub details
 echo ""
@@ -206,6 +205,7 @@ github_branch           = "${GITHUB_BRANCH}"
 codestar_connection_arn = "${CODESTAR_ARN}"
 ecr_repository_url      = "${ECR_URL}"
 ecr_repository_arn      = "${ECR_ARN}"
+${N8N_UPSTREAM_REF_LINE}
 EOF
 
 success "Updated ${TFVARS}"
