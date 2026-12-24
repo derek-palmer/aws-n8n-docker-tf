@@ -45,7 +45,9 @@ phases:
           exit 1
         fi
 
-      - IMAGE_TAG=$(echo $CODEBUILD_RESOLVED_SOURCE_VERSION | cut -c1-7)
+      # All envs push to one ECR repo, so the tag names the env. Otherwise two envs
+      # that build the same commit with different n8n versions overwrite each other.
+      - IMAGE_TAG="${ENV}-$(echo $CODEBUILD_RESOLVED_SOURCE_VERSION | cut -c1-7)"
       - echo "Image tag = $IMAGE_TAG"
 
   build:
@@ -55,17 +57,15 @@ phases:
       
       - echo "Tagging image..."
       - docker tag "$N8N_UPSTREAM_REF" "$ECR_REPO_URL:$IMAGE_TAG"
-      - docker tag "$N8N_UPSTREAM_REF" "$ECR_REPO_URL:latest"
 
   post_build:
     commands:
       - echo "Pushing image to ECR..."
       - docker push "$ECR_REPO_URL:$IMAGE_TAG"
-      - docker push "$ECR_REPO_URL:latest"
 
-      # Inject IMAGE_TAG into the env file for deploy.sh to use on the instance
-      - echo "IMAGE_TAG=$IMAGE_TAG" >> .env.$ENV
-      - echo "N8N_UPSTREAM_REF=$N8N_UPSTREAM_REF" >> .env.$ENV
+      # Pin the deployed image to this build's ECR tag. Kept separate from
+      # .env.<env>, which deploy.sh regenerates from SSM on the instance.
+      - printf 'ECR_REPO_URL=%s\nIMAGE_TAG=%s\n' "$ECR_REPO_URL" "$IMAGE_TAG" > build.env
 
 artifacts:
   files:
@@ -74,5 +74,5 @@ artifacts:
     - docker-compose.aws.yml
     - scripts/**/*
     - appspec.yml
-    - .env.$ENV
+    - build.env
   discard-paths: no

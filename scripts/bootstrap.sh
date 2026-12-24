@@ -108,27 +108,17 @@ else
   success "Created DynamoDB lock table: ${LOCK_TABLE}"
 fi
 
-# Patch the backend config into the env main.tf
-MAIN_TF="infra/terraform/envs/${ENV}/main.tf"
-if grep -q "# backend" "${MAIN_TF}"; then
-  info "Enabling S3 backend in ${MAIN_TF}..."
-  # Use a combination of sed to uncomment the backend block and inject the variables inline
-  # We look for the marker comment "# backend \"s3\" {" and uncomment/replace the block
-  sed -i -e "/# backend \"s3\" {/!b" \
-      -e "c\\
-  backend \"s3\" {\\
-    bucket         = \"${STATE_BUCKET}\"\\
-    key            = \"envs/${ENV}/terraform.tfstate\"\\
-    region         = \"${AWS_REGION}\"\\
-    dynamodb_table = \"${LOCK_TABLE}\"\\
-    encrypt        = true\\
-  }" \
-      -e ":a" -e "n" -e "/# }/!ba" -e "d" \
-      "${MAIN_TF}"
-  success "Backend configured in ${MAIN_TF}"
-else
-  warn "Backend block already uncommented in ${MAIN_TF}, skipping."
-fi
+# Write the partial backend config consumed by `make tf-init` (gitignored —
+# it contains the account ID).
+BACKEND_HCL="infra/terraform/envs/${ENV}/backend.hcl"
+cat > "${BACKEND_HCL}" <<EOF
+bucket         = "${STATE_BUCKET}"
+key            = "envs/${ENV}/terraform.tfstate"
+region         = "${AWS_REGION}"
+dynamodb_table = "${LOCK_TABLE}"
+encrypt        = true
+EOF
+success "Wrote ${BACKEND_HCL}"
 
 # =============================================================================
 # 3. ECR Repository
@@ -168,15 +158,14 @@ source "$(dirname "$0")/setup_ssm_params.sh" --env "${ENV}"
 TFVARS="infra/terraform/envs/${ENV}/terraform.tfvars"
 info "Updating ${TFVARS} with computed values..."
 
-EXISTING_INSTANCE_AMI_ID=""
-if [[ -f "${TFVARS}" ]]; then
-  EXISTING_INSTANCE_AMI_ID=$(awk -F'"' '/^[[:space:]]*instance_ami_id[[:space:]]*=[[:space:]]*"/{print $2; exit}' "${TFVARS}" || true)
-fi
-
-INSTANCE_AMI_LINE=""
-if [[ -n "${EXISTING_INSTANCE_AMI_ID}" ]]; then
-  INSTANCE_AMI_LINE="instance_ami_id = \"${EXISTING_INSTANCE_AMI_ID}\""
-fi
+# Prints `<name> = "<value>"` if the current tfvars sets it, so a re-run keeps it.
+existing_tfvar() {
+  [[ -f "${TFVARS}" ]] || return 0
+  awk -F'"' -v name="$1" '$1 ~ "^[[:space:]]*" name "[[:space:]]*=[[:space:]]*$" && $2 != "" {
+    printf "%s = \"%s\"\n", name, $2; exit }' "${TFVARS}"
+}
+INSTANCE_AMI_LINE=$(existing_tfvar instance_ami_id)
+N8N_UPSTREAM_REF_LINE=$(existing_tfvar n8n_upstream_ref)
 
 # Prompt for GitHub details
 echo ""
@@ -216,6 +205,7 @@ github_branch           = "${GITHUB_BRANCH}"
 codestar_connection_arn = "${CODESTAR_ARN}"
 ecr_repository_url      = "${ECR_URL}"
 ecr_repository_arn      = "${ECR_ARN}"
+${N8N_UPSTREAM_REF_LINE}
 EOF
 
 success "Updated ${TFVARS}"
